@@ -1,5 +1,7 @@
-    Checking day14-order-book v0.1.0 (/home/sunil/Projects/solana-trading-engine/learning/day14-order-book)
     Checking day09-axum-backend v0.1.0 (/home/sunil/Projects/solana-trading-engine/learning/day09-axum-backend)
-error: could not compile `day09-axum-backend` (bin "day09-axum-backend") due to 6 previous errors; 1 warning emitted
+    Checking day08-trading-backend v0.1.0 (/home/sunil/Projects/solana-trading-engine/learning/day08-trading-backend)
+error: could not compile `day08-trading-backend` (bin "day08-trading-backend" test) due to 2 previous errors
 warning: build failed, waiting for other jobs to finish...
+error: could not compile `day08-trading-backend` (bin "day08-trading-backend") due to 2 previous errors
 error: could not compile `day09-axum-backend` (bin "day09-axum-backend" test) due to 6 previous errors; 1 warning emitted
+error: could not compile `day09-axum-backend` (bin "day09-axum-backend") due to 6 previous errors; 1 warning emitted

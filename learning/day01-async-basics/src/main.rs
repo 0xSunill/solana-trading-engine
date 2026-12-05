@@ -45,13 +45,9 @@
 //     println!("All tasks finished");
 // }
 
-#[tokio::main]
-async fn main() {
-    let message = String::from("Hello from Tokio");
-
-    let handle = tokio::spawn(async move {
-        println!("{}", message);
-    });
-
-    handle.await.unwrap();
+// #[tokio::main]
+fn main() {
+    let a = 10;
+    let b = a;
+    println!("{a}, {b}"); // Both 'a' and 'b' are valid
 }

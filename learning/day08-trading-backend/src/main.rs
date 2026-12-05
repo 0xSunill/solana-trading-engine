@@ -1,8 +1,6 @@
 
 use axum::{
-    routing::get,
-    Json,
-    Router,
+    Json, Router, routing::{get, post},
 };
 use serde::Serialize;
 
@@ -23,10 +21,17 @@ async fn price() -> Json<PriceResponse> {
     })
 }
 
+async fn create_order(Json(order): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    // In a real application, you would process the order here.
+    // For this example, we just echo back the received order.
+    Json(order)
+}
+
 #[tokio::main]
 async fn main() {
     let app = Router::new()
         .route("/health", get(health))
+        .route("/orders", post(create_order))
         .route("/price", get(price));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")

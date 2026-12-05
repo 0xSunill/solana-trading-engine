@@ -34,6 +34,7 @@ pub(crate) fn match_order(book: &mut OrderBook, request: OrderRequest) -> MatchR
             }
             remove_level = level.is_empty();
         }
+        
 
         if remove_level {
             book.remove_opposite_level(request.side, price);
