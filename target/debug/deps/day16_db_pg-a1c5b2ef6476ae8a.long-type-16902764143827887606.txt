@@ -1,0 +1,2 @@
+dyn futures_core::stream::Stream<Item = Result<(i64, std::string::String, std::string::String), sqlx::Error>> + Send
+Pin<Box<dyn futures_core::stream::Stream<Item = Result<(i64, std::string::String, std::string::String), sqlx::Error>> + Send>>
