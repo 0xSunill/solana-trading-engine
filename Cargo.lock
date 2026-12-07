@@ -387,6 +387,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "day16-modularizing_backend"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dotenvy",
+ "serde",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

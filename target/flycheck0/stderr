@@ -1,7 +1,2 @@
-   Compiling sqlx-core v0.8.6
-    Checking sqlx-postgres v0.8.6
-   Compiling sqlx-macros-core v0.8.6
-   Compiling sqlx-macros v0.8.6
-    Checking sqlx v0.8.6
-    Checking day16-full_axum_backend v0.1.0 (/home/sunil/Projects/solana-trading-engine/learning/day16-full_axum_backend)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.19s
+    Checking day16-modularizing_backend v0.1.0 (/home/sunil/Projects/solana-trading-engine/learning/day16-modularizing_backend)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.27s
