@@ -35,3 +35,5 @@ impl From<sqlx::Error> for AppError {
         AppError::DatabaseError
     }
 }
+
+

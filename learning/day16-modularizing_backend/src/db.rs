@@ -12,3 +12,6 @@ pub async fn connect_db() -> Result<PgPool, sqlx::Error> {
 
     Ok(pool)
 }
+
+
+
