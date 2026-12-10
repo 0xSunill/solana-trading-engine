@@ -45,6 +45,25 @@ pub struct OrderBook {
     order_index: HashMap<u64, (Side, u64)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Trade {
+    pub maker_order_id: u64,
+    pub taker_order_id: u64,
+    pub maker_owner_id: u64,
+    pub taker_owner_id: u64,
+    pub taker_side: Side,
+    pub price: u64,
+    pub quantity: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExecutionReport {
+    pub order_id: u64,
+    pub filled_quantity: u64,
+    pub remaining_quantity: u64,
+    pub trades: Vec<Trade>,
+}
+
 impl OrderBook {
     // Initialize the order book
     pub fn new() -> Self {
@@ -66,7 +85,7 @@ impl OrderBook {
     }
 
     // Add a new order
-    pub fn add_order(&mut self, order: BookOrder) -> Result<(), BookError> {
+    fn validate_order(&self, order: &BookOrder) -> Result<(), BookError> {
         if self.order_index.contains_key(&order.id) {
             return Err(BookError::DuplicateOrderId);
         }
@@ -79,6 +98,10 @@ impl OrderBook {
             return Err(BookError::InvalidQuantity);
         }
 
+        Ok(())
+    }
+
+    fn insert_resting_order(&mut self, order: BookOrder) {
         self.order_index.insert(order.id, (order.side, order.price));
 
         let book = match order.side {
@@ -87,6 +110,12 @@ impl OrderBook {
         };
 
         book.entry(order.price).or_default().push_back(order);
+    }
+
+    pub fn add_order(&mut self, order: BookOrder) -> Result<(), BookError> {
+        self.validate_order(&order)?;
+
+        self.insert_resting_order(order);
 
         Ok(())
     }
@@ -172,6 +201,91 @@ impl OrderBook {
             best_bid: self.best_bid(),
             best_ask: self.best_ask(),
         }
+    }
+
+    // matching engine fn
+
+    pub fn submit_limit(&mut self, mut incoming: BookOrder) -> Result<ExecutionReport, BookError> {
+        self.validate_order(&incoming)?;
+
+        let order_id = incoming.id;
+        let original_quantity = incoming.quantity;
+
+        let mut trades = Vec::new();
+
+        while incoming.quantity > 0 {
+            // 1. Find the best matching price
+            let best_price = match incoming.side {
+                Side::Buy => self.best_ask().filter(|price| *price <= incoming.price),
+
+                Side::Sell => self.best_bid().filter(|price| *price >= incoming.price),
+            };
+
+            // No suitable order available
+            let Some(price) = best_price else {
+                break;
+            };
+
+            // 2. Access the opposite side
+            let opposite = match incoming.side {
+                Side::Buy => &mut self.asks,
+                Side::Sell => &mut self.bids,
+            };
+
+            let queue = opposite.get_mut(&price).expect("Price level must exist");
+
+            // 3. Access the oldest resting order
+            let maker = queue.front_mut().expect("Price level must not be empty");
+
+            // 4. Calculate executable quantity
+            let fill_quantity = incoming.quantity.min(maker.quantity);
+
+            // 5. Update remaining quantities
+            incoming.quantity -= fill_quantity;
+            maker.quantity -= fill_quantity;
+
+            // 6. Generate trade
+            let trade = Trade {
+                maker_order_id: maker.id,
+                taker_order_id: incoming.id,
+                maker_owner_id: maker.owner_id,
+                taker_owner_id: incoming.owner_id,
+                taker_side: incoming.side,
+                price,
+                quantity: fill_quantity,
+            };
+
+            let maker_filled = maker.quantity == 0;
+
+            // 7. Remove fully filled maker
+            if maker_filled {
+                queue.pop_front();
+
+                self.order_index.remove(&trade.maker_order_id);
+            }
+
+            // 8. Remove empty price level
+            if queue.is_empty() {
+                opposite.remove(&price);
+            }
+
+            trades.push(trade);
+        }
+
+        let remaining_quantity = incoming.quantity;
+
+        // 9. Store unmatched quantity in the book
+        if remaining_quantity > 0 {
+            self.insert_resting_order(incoming);
+        }
+
+        // 10. Return execution report
+        Ok(ExecutionReport {
+            order_id,
+            filled_quantity: original_quantity - remaining_quantity,
+            remaining_quantity,
+            trades,
+        })
     }
 }
 
@@ -541,5 +655,152 @@ mod tests {
 
         assert_eq!(depth[0].price, 103);
         assert_eq!(depth[1].price, 104);
+    }
+
+    #[test]
+    fn test_full_fill() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Sell,
+            price: 100,
+            quantity: 10,
+        })
+        .unwrap();
+
+        let report = book
+            .submit_limit(BookOrder {
+                id: 2,
+                owner_id: 102,
+                side: Side::Buy,
+                price: 105,
+                quantity: 10,
+            })
+            .unwrap();
+
+        assert_eq!(report.filled_quantity, 10);
+        assert_eq!(report.remaining_quantity, 0);
+
+        assert_eq!(report.trades.len(), 1);
+        assert_eq!(report.trades[0].price, 100);
+        assert_eq!(report.trades[0].quantity, 10);
+
+        assert!(book.find_order(1).is_none());
+        assert!(book.find_order(2).is_none());
+
+        assert_eq!(book.best_bid(), None);
+        assert_eq!(book.best_ask(), None);
+
+        assert!(book.order_index.is_empty());
+    }
+
+    #[test]
+    fn test_partial_fill() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Sell,
+            price: 100,
+            quantity: 50,
+        })
+        .unwrap();
+
+        let report = book
+            .submit_limit(BookOrder {
+                id: 2,
+                owner_id: 102,
+                side: Side::Buy,
+                price: 105,
+                quantity: 20,
+            })
+            .unwrap();
+
+        assert_eq!(report.filled_quantity, 20);
+        assert_eq!(report.remaining_quantity, 0);
+
+        assert_eq!(book.find_order(1).unwrap().quantity, 30);
+
+        assert_eq!(book.best_ask(), Some(100));
+        assert!(book.find_order(2).is_none());
+    }
+
+    #[test]
+    fn test_multiple_matches() {
+        let mut book = OrderBook::new();
+
+        for (id, price, quantity) in [(1, 102, 20), (2, 100, 10), (3, 100, 15)] {
+            book.add_order(BookOrder {
+                id,
+                owner_id: 100 + id,
+                side: Side::Sell,
+                price,
+                quantity,
+            })
+            .unwrap();
+        }
+
+        let report = book
+            .submit_limit(BookOrder {
+                id: 4,
+                owner_id: 104,
+                side: Side::Buy,
+                price: 103,
+                quantity: 30,
+            })
+            .unwrap();
+
+        assert_eq!(report.trades.len(), 3);
+
+        // Better prices execute first.
+        // At the same price, older orders execute first.
+        assert_eq!(report.trades[0].maker_order_id, 2);
+        assert_eq!(report.trades[1].maker_order_id, 3);
+        assert_eq!(report.trades[2].maker_order_id, 1);
+
+        assert_eq!(report.filled_quantity, 30);
+        assert_eq!(report.remaining_quantity, 0);
+
+        assert_eq!(book.find_order(1).unwrap().quantity, 15);
+
+        assert!(book.find_order(2).is_none());
+        assert!(book.find_order(3).is_none());
+    }
+
+    #[test]
+    fn test_sell_with_remaining_quantity() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 105,
+            quantity: 10,
+        })
+        .unwrap();
+
+        let report = book
+            .submit_limit(BookOrder {
+                id: 2,
+                owner_id: 102,
+                side: Side::Sell,
+                price: 100,
+                quantity: 30,
+            })
+            .unwrap();
+
+        assert_eq!(report.filled_quantity, 10);
+        assert_eq!(report.remaining_quantity, 20);
+
+        assert_eq!(report.trades[0].price, 105);
+
+        assert_eq!(book.best_bid(), None);
+        assert_eq!(book.best_ask(), Some(100));
+
+        assert_eq!(book.find_order(2).unwrap().quantity, 20);
     }
 }
