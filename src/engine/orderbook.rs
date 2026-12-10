@@ -1,4 +1,3 @@
-
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +24,13 @@ pub enum BookError {
     Unauthorized,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct PriceLevel {
+    pub price: u64,
+    pub quantity: u128,
+    pub order_count: usize,
+}
+
 pub struct OrderBook {
     bids: BTreeMap<u64, VecDeque<BookOrder>>,
     asks: BTreeMap<u64, VecDeque<BookOrder>>,
@@ -43,23 +49,16 @@ impl OrderBook {
 
     // Highest buying price
     pub fn best_bid(&self) -> Option<u64> {
-        self.bids
-            .last_key_value()
-            .map(|(price, _)| *price)
+        self.bids.last_key_value().map(|(price, _)| *price)
     }
 
     // Lowest selling price
     pub fn best_ask(&self) -> Option<u64> {
-        self.asks
-            .first_key_value()
-            .map(|(price, _)| *price)
+        self.asks.first_key_value().map(|(price, _)| *price)
     }
 
     // Add a new order
-    pub fn add_order(
-        &mut self,
-        order: BookOrder,
-    ) -> Result<(), BookError> {
+    pub fn add_order(&mut self, order: BookOrder) -> Result<(), BookError> {
         if self.order_index.contains_key(&order.id) {
             return Err(BookError::DuplicateOrderId);
         }
@@ -72,19 +71,14 @@ impl OrderBook {
             return Err(BookError::InvalidQuantity);
         }
 
-        self.order_index.insert(
-            order.id,
-            (order.side, order.price),
-        );
+        self.order_index.insert(order.id, (order.side, order.price));
 
         let book = match order.side {
             Side::Buy => &mut self.bids,
             Side::Sell => &mut self.asks,
         };
 
-        book.entry(order.price)
-            .or_default()
-            .push_back(order);
+        book.entry(order.price).or_default().push_back(order);
 
         Ok(())
     }
@@ -104,24 +98,15 @@ impl OrderBook {
     }
 
     // Cancel an order after verifying ownership
-    pub fn cancel_order(
-        &mut self,
-        id: u64,
-        requester_id: u64,
-    ) -> Result<BookOrder, BookError> {
-        let (side, price) = *self
-            .order_index
-            .get(&id)
-            .ok_or(BookError::OrderNotFound)?;
+    pub fn cancel_order(&mut self, id: u64, requester_id: u64) -> Result<BookOrder, BookError> {
+        let (side, price) = *self.order_index.get(&id).ok_or(BookError::OrderNotFound)?;
 
         let book = match side {
             Side::Buy => &mut self.bids,
             Side::Sell => &mut self.asks,
         };
 
-        let queue = book
-            .get_mut(&price)
-            .ok_or(BookError::OrderNotFound)?;
+        let queue = book.get_mut(&price).ok_or(BookError::OrderNotFound)?;
 
         let position = queue
             .iter()
@@ -134,9 +119,7 @@ impl OrderBook {
         }
 
         // Remove the actual order
-        let removed_order = queue
-            .remove(position)
-            .ok_or(BookError::OrderNotFound)?;
+        let removed_order = queue.remove(position).ok_or(BookError::OrderNotFound)?;
 
         // Remove the price level if empty
         if queue.is_empty() {
@@ -147,6 +130,31 @@ impl OrderBook {
         self.order_index.remove(&id);
 
         Ok(removed_order)
+    }
+
+    pub fn bid_depth(&self, limit: usize) -> Vec<PriceLevel> {
+        self.bids
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|(price, orders)| PriceLevel {
+                price: *price,
+                quantity: orders.iter().map(|order| u128::from(order.quantity)).sum(),
+                order_count: orders.len(),
+            })
+            .collect()
+    }
+
+    pub fn ask_depth(&self, limit: usize) -> Vec<PriceLevel> {
+        self.asks
+            .iter()
+            .take(limit)
+            .map(|(price, orders)| PriceLevel {
+                price: *price,
+                quantity: orders.iter().map(|order| u128::from(order.quantity)).sum(),
+                order_count: orders.len(),
+            })
+            .collect()
     }
 }
 
@@ -315,10 +323,7 @@ mod tests {
         // User 102 attempts to cancel User 101's order
         let result = book.cancel_order(1, 102);
 
-        assert!(matches!(
-            result,
-            Err(BookError::Unauthorized)
-        ));
+        assert!(matches!(result, Err(BookError::Unauthorized)));
 
         // The order must still exist
         assert!(book.find_order(1).is_some());
