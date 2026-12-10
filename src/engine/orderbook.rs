@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, VecDeque};
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -9,44 +10,143 @@ pub enum Side {
 #[derive(Debug)]
 pub struct BookOrder {
     pub id: u64,
+    pub owner_id: u64,
     pub side: Side,
     pub price: u64,
     pub quantity: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum BookError {
+    DuplicateOrderId,
+    InvalidPrice,
+    InvalidQuantity,
+    OrderNotFound,
+    Unauthorized,
+}
+
 pub struct OrderBook {
     bids: BTreeMap<u64, VecDeque<BookOrder>>,
     asks: BTreeMap<u64, VecDeque<BookOrder>>,
+    order_index: HashMap<u64, (Side, u64)>,
 }
 
 impl OrderBook {
+    // Initialize the order book
     pub fn new() -> Self {
-        // Initialize bids and asks
         Self {
             bids: BTreeMap::new(),
             asks: BTreeMap::new(),
+            order_index: HashMap::new(),
         }
     }
 
+    // Highest buying price
     pub fn best_bid(&self) -> Option<u64> {
-        // Return the highest buying price
-        let best_bid = self.bids.last_key_value().map(|(price, _)| *price);
-        best_bid
+        self.bids
+            .last_key_value()
+            .map(|(price, _)| *price)
     }
 
+    // Lowest selling price
     pub fn best_ask(&self) -> Option<u64> {
-        // Return the lowest selling price
-        let best_ask = self.asks.first_key_value().map(|(price, _)| *price);
-        best_ask
+        self.asks
+            .first_key_value()
+            .map(|(price, _)| *price)
     }
 
-    pub fn add_order(&mut self, order: BookOrder) {
+    // Add a new order
+    pub fn add_order(
+        &mut self,
+        order: BookOrder,
+    ) -> Result<(), BookError> {
+        if self.order_index.contains_key(&order.id) {
+            return Err(BookError::DuplicateOrderId);
+        }
+
+        if order.price == 0 {
+            return Err(BookError::InvalidPrice);
+        }
+
+        if order.quantity == 0 {
+            return Err(BookError::InvalidQuantity);
+        }
+
+        self.order_index.insert(
+            order.id,
+            (order.side, order.price),
+        );
+
         let book = match order.side {
             Side::Buy => &mut self.bids,
             Side::Sell => &mut self.asks,
         };
 
-        book.entry(order.price).or_default().push_back(order);
+        book.entry(order.price)
+            .or_default()
+            .push_back(order);
+
+        Ok(())
+    }
+
+    // Find an order by its ID
+    pub fn find_order(&self, id: u64) -> Option<&BookOrder> {
+        let (side, price) = self.order_index.get(&id)?;
+
+        let book = match side {
+            Side::Buy => &self.bids,
+            Side::Sell => &self.asks,
+        };
+
+        let queue = book.get(price)?;
+
+        queue.iter().find(|order| order.id == id)
+    }
+
+    // Cancel an order after verifying ownership
+    pub fn cancel_order(
+        &mut self,
+        id: u64,
+        requester_id: u64,
+    ) -> Result<BookOrder, BookError> {
+        let (side, price) = *self
+            .order_index
+            .get(&id)
+            .ok_or(BookError::OrderNotFound)?;
+
+        let book = match side {
+            Side::Buy => &mut self.bids,
+            Side::Sell => &mut self.asks,
+        };
+
+        let queue = book
+            .get_mut(&price)
+            .ok_or(BookError::OrderNotFound)?;
+
+        let position = queue
+            .iter()
+            .position(|order| order.id == id)
+            .ok_or(BookError::OrderNotFound)?;
+
+        // Verify that the requester owns the order
+        if queue[position].owner_id != requester_id {
+            return Err(BookError::Unauthorized);
+        }
+
+        // Remove the actual order
+        let removed_order = queue
+            .remove(position)
+            .ok_or(BookError::OrderNotFound)?;
+
+        // Remove the price level if empty
+        if queue.is_empty() {
+            book.remove(&price);
+        }
+
+        // Remove the order from the index
+        self.order_index.remove(&id);
+
+        Ok(removed_order)
     }
 }
 
@@ -68,24 +168,30 @@ mod tests {
 
         book.add_order(BookOrder {
             id: 1,
+            owner_id: 101,
             side: Side::Buy,
             price: 100,
             quantity: 10,
-        });
+        })
+        .unwrap();
 
         book.add_order(BookOrder {
             id: 2,
+            owner_id: 102,
             side: Side::Buy,
             price: 102,
             quantity: 20,
-        });
+        })
+        .unwrap();
 
         book.add_order(BookOrder {
             id: 3,
+            owner_id: 103,
             side: Side::Sell,
             price: 105,
             quantity: 15,
-        });
+        })
+        .unwrap();
 
         assert_eq!(book.best_bid(), Some(102));
         assert_eq!(book.best_ask(), Some(105));
@@ -98,10 +204,12 @@ mod tests {
         for id in 1..=3 {
             book.add_order(BookOrder {
                 id,
+                owner_id: 100 + id,
                 side: Side::Buy,
                 price: 100,
                 quantity: 10,
-            });
+            })
+            .unwrap();
         }
 
         let queue = book.bids.get(&100).unwrap();
@@ -110,5 +218,186 @@ mod tests {
         assert_eq!(queue[0].id, 1);
         assert_eq!(queue[1].id, 2);
         assert_eq!(queue[2].id, 3);
+    }
+
+    #[test]
+    fn test_find_and_cancel_order() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 10,
+        })
+        .unwrap();
+
+        book.add_order(BookOrder {
+            id: 2,
+            owner_id: 102,
+            side: Side::Buy,
+            price: 102,
+            quantity: 20,
+        })
+        .unwrap();
+
+        assert_eq!(book.best_bid(), Some(102));
+
+        let order = book.find_order(2).unwrap();
+        assert_eq!(order.quantity, 20);
+
+        let cancelled = book.cancel_order(2, 102).unwrap();
+
+        assert_eq!(cancelled.id, 2);
+        assert!(book.find_order(2).is_none());
+        assert!(!book.bids.contains_key(&102));
+        assert_eq!(book.best_bid(), Some(100));
+
+        assert!(matches!(
+            book.cancel_order(999, 101),
+            Err(BookError::OrderNotFound)
+        ));
+    }
+
+    #[test]
+    fn test_same_price_different_users() {
+        let mut book = OrderBook::new();
+
+        // User A
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 10,
+        })
+        .unwrap();
+
+        // User B
+        book.add_order(BookOrder {
+            id: 2,
+            owner_id: 102,
+            side: Side::Buy,
+            price: 100,
+            quantity: 100,
+        })
+        .unwrap();
+
+        // User A cancels their own order
+        let cancelled = book.cancel_order(1, 101).unwrap();
+
+        assert_eq!(cancelled.quantity, 10);
+        assert!(book.find_order(1).is_none());
+
+        // User B's order must remain unchanged
+        let remaining = book.find_order(2).unwrap();
+
+        assert_eq!(remaining.owner_id, 102);
+        assert_eq!(remaining.quantity, 100);
+        assert_eq!(book.best_bid(), Some(100));
+        assert_eq!(book.bids.get(&100).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_unauthorized_cancellation() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 10,
+        })
+        .unwrap();
+
+        // User 102 attempts to cancel User 101's order
+        let result = book.cancel_order(1, 102);
+
+        assert!(matches!(
+            result,
+            Err(BookError::Unauthorized)
+        ));
+
+        // The order must still exist
+        assert!(book.find_order(1).is_some());
+        assert_eq!(book.order_index.len(), 1);
+        assert_eq!(book.best_bid(), Some(100));
+    }
+
+    #[test]
+    fn test_duplicate_order_id() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 10,
+        })
+        .unwrap();
+
+        let result = book.add_order(BookOrder {
+            id: 1,
+            owner_id: 102,
+            side: Side::Sell,
+            price: 105,
+            quantity: 20,
+        });
+
+        assert_eq!(result, Err(BookError::DuplicateOrderId));
+
+        assert_eq!(book.order_index.len(), 1);
+        assert_eq!(book.best_bid(), Some(100));
+        assert_eq!(book.best_ask(), None);
+    }
+
+    #[test]
+    fn test_invalid_orders() {
+        let mut book = OrderBook::new();
+
+        let result = book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 0,
+            quantity: 10,
+        });
+
+        assert_eq!(result, Err(BookError::InvalidPrice));
+
+        let result = book.add_order(BookOrder {
+            id: 2,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 0,
+        });
+
+        assert_eq!(result, Err(BookError::InvalidQuantity));
+
+        assert!(book.order_index.is_empty());
+    }
+
+    #[test]
+    fn test_cancel_sell_order() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Sell,
+            price: 105,
+            quantity: 10,
+        })
+        .unwrap();
+
+        book.cancel_order(1, 101).unwrap();
+
+        assert_eq!(book.best_ask(), None);
+        assert!(book.asks.is_empty());
+        assert!(book.order_index.is_empty());
     }
 }

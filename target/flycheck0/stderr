@@ -2,6 +2,6 @@
     Checking day08-trading-backend v0.1.0 (/home/sunil/Projects/solana-trading-engine/learning/day08-trading-backend)
 error: could not compile `day08-trading-backend` (bin "day08-trading-backend") due to 2 previous errors
 warning: build failed, waiting for other jobs to finish...
-error: could not compile `day16-db-pg` (bin "day16-db-pg" test) due to 6 previous errors
 error: could not compile `day08-trading-backend` (bin "day08-trading-backend" test) due to 2 previous errors
 error: could not compile `day16-db-pg` (bin "day16-db-pg") due to 7 previous errors
+error: could not compile `day16-db-pg` (bin "day16-db-pg" test) due to 6 previous errors
