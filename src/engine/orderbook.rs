@@ -24,6 +24,14 @@ pub enum BookError {
     Unauthorized,
 }
 
+#[derive(Debug)]
+pub struct OrderBookSnapshot {
+    pub bids: Vec<PriceLevel>,
+    pub asks: Vec<PriceLevel>,
+    pub best_bid: Option<u64>,
+    pub best_ask: Option<u64>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct PriceLevel {
     pub price: u64,
@@ -155,6 +163,15 @@ impl OrderBook {
                 order_count: orders.len(),
             })
             .collect()
+    }
+
+    pub fn snapshot(&self, limit: usize) -> OrderBookSnapshot {
+        OrderBookSnapshot {
+            bids: self.bid_depth(limit),
+            asks: self.ask_depth(limit),
+            best_bid: self.best_bid(),
+            best_ask: self.best_ask(),
+        }
     }
 }
 
@@ -404,5 +421,125 @@ mod tests {
         assert_eq!(book.best_ask(), None);
         assert!(book.asks.is_empty());
         assert!(book.order_index.is_empty());
+    }
+
+    #[test]
+    fn test_orderbook_depth() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 10,
+        })
+        .unwrap();
+
+        book.add_order(BookOrder {
+            id: 2,
+            owner_id: 102,
+            side: Side::Buy,
+            price: 100,
+            quantity: 25,
+        })
+        .unwrap();
+
+        book.add_order(BookOrder {
+            id: 3,
+            owner_id: 103,
+            side: Side::Buy,
+            price: 99,
+            quantity: 20,
+        })
+        .unwrap();
+
+        let depth = book.bid_depth(2);
+
+        assert_eq!(depth.len(), 2);
+
+        assert_eq!(depth[0].price, 100);
+        assert_eq!(depth[0].quantity, 35);
+        assert_eq!(depth[0].order_count, 2);
+
+        assert_eq!(depth[1].price, 99);
+        assert_eq!(depth[1].quantity, 20);
+    }
+
+    #[test]
+    fn test_snapshot() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 10,
+        })
+        .unwrap();
+
+        book.add_order(BookOrder {
+            id: 2,
+            owner_id: 102,
+            side: Side::Sell,
+            price: 105,
+            quantity: 20,
+        })
+        .unwrap();
+
+        let snapshot = book.snapshot(5);
+
+        assert_eq!(snapshot.best_bid, Some(100));
+        assert_eq!(snapshot.best_ask, Some(105));
+
+        assert_eq!(snapshot.bids.len(), 1);
+        assert_eq!(snapshot.asks.len(), 1);
+
+        assert_eq!(snapshot.bids[0].quantity, 10);
+        assert_eq!(snapshot.asks[0].quantity, 20);
+    }
+
+    #[test]
+    fn test_depth_limit() {
+        let mut book = OrderBook::new();
+
+        for id in 1..=10 {
+            book.add_order(BookOrder {
+                id,
+                owner_id: 101,
+                side: Side::Buy,
+                price: 90 + id,
+                quantity: 10,
+            })
+            .unwrap();
+        }
+
+        assert_eq!(book.bid_depth(3).len(), 3);
+        assert_eq!(book.bid_depth(3)[0].price, 100);
+        assert_eq!(book.bid_depth(3)[2].price, 98);
+
+        assert!(book.bid_depth(0).is_empty());
+    }
+
+    #[test]
+    fn test_ask_depth_ordering() {
+        let mut book = OrderBook::new();
+
+        for price in [105, 103, 104] {
+            book.add_order(BookOrder {
+                id: price,
+                owner_id: 101,
+                side: Side::Sell,
+                price,
+                quantity: 10,
+            })
+            .unwrap();
+        }
+
+        let depth = book.ask_depth(2);
+
+        assert_eq!(depth[0].price, 103);
+        assert_eq!(depth[1].price, 104);
     }
 }
