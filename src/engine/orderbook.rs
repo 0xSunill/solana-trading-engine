@@ -61,7 +61,17 @@ pub struct ExecutionReport {
     pub order_id: u64,
     pub filled_quantity: u64,
     pub remaining_quantity: u64,
+    pub cancelled_quantity: u64,
+    pub status: OrderStatus,
     pub trades: Vec<Trade>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderStatus {
+    Open,
+    PartiallyFilled,
+    Filled,
+    Cancelled,
 }
 
 impl OrderBook {
@@ -286,6 +296,71 @@ impl OrderBook {
             remaining_quantity,
             trades,
         })
+    }
+
+    fn match_orders(
+        &mut self,
+        order_id: u64,
+        owner_id: u64,
+        side: Side,
+        quantity: u64,
+        limit_price: Option<u64>,
+    ) -> (u64, Vec<Trade>) {
+        let mut remaining = quantity;
+        let mut trades = Vec::new();
+
+        while remaining > 0 {
+            let best_price = match side {
+                Side::Buy => self
+                    .best_ask()
+                    .filter(|price| limit_price.map_or(true, |limit| *price <= limit)),
+
+                Side::Sell => self
+                    .best_bid()
+                    .filter(|price| limit_price.map_or(true, |limit| *price >= limit)),
+            };
+
+            let Some(price) = best_price else {
+                break;
+            };
+
+            let opposite = match side {
+                Side::Buy => &mut self.asks,
+                Side::Sell => &mut self.bids,
+            };
+
+            let queue = opposite.get_mut(&price).expect("Price level must exist");
+
+            let maker = queue.front_mut().expect("Price level must not be empty");
+
+            let fill_quantity = remaining.min(maker.quantity);
+
+            remaining -= fill_quantity;
+            maker.quantity -= fill_quantity;
+
+            let trade = Trade {
+                maker_order_id: maker.id,
+                taker_order_id: order_id,
+                maker_owner_id: maker.owner_id,
+                taker_owner_id: owner_id,
+                taker_side: side,
+                price,
+                quantity: fill_quantity,
+            };
+
+            if maker.quantity == 0 {
+                queue.pop_front();
+                self.order_index.remove(&trade.maker_order_id);
+            }
+
+            if queue.is_empty() {
+                opposite.remove(&price);
+            }
+
+            trades.push(trade);
+        }
+
+        (remaining, trades)
     }
 }
 
