@@ -214,86 +214,75 @@ impl OrderBook {
     }
 
     // matching engine fn
-
     pub fn submit_limit(&mut self, mut incoming: BookOrder) -> Result<ExecutionReport, BookError> {
         self.validate_order(&incoming)?;
 
         let order_id = incoming.id;
         let original_quantity = incoming.quantity;
 
-        let mut trades = Vec::new();
+        let (remaining, trades) = self.match_orders(
+            incoming.id,
+            incoming.owner_id,
+            incoming.side,
+            incoming.quantity,
+            Some(incoming.price),
+        );
 
-        while incoming.quantity > 0 {
-            // 1. Find the best matching price
-            let best_price = match incoming.side {
-                Side::Buy => self.best_ask().filter(|price| *price <= incoming.price),
+        let filled = original_quantity - remaining;
 
-                Side::Sell => self.best_bid().filter(|price| *price >= incoming.price),
-            };
+        let status = if remaining == 0 {
+            OrderStatus::Filled
+        } else if filled == 0 {
+            OrderStatus::Open
+        } else {
+            OrderStatus::PartiallyFilled
+        };
 
-            // No suitable order available
-            let Some(price) = best_price else {
-                break;
-            };
+        incoming.quantity = remaining;
 
-            // 2. Access the opposite side
-            let opposite = match incoming.side {
-                Side::Buy => &mut self.asks,
-                Side::Sell => &mut self.bids,
-            };
-
-            let queue = opposite.get_mut(&price).expect("Price level must exist");
-
-            // 3. Access the oldest resting order
-            let maker = queue.front_mut().expect("Price level must not be empty");
-
-            // 4. Calculate executable quantity
-            let fill_quantity = incoming.quantity.min(maker.quantity);
-
-            // 5. Update remaining quantities
-            incoming.quantity -= fill_quantity;
-            maker.quantity -= fill_quantity;
-
-            // 6. Generate trade
-            let trade = Trade {
-                maker_order_id: maker.id,
-                taker_order_id: incoming.id,
-                maker_owner_id: maker.owner_id,
-                taker_owner_id: incoming.owner_id,
-                taker_side: incoming.side,
-                price,
-                quantity: fill_quantity,
-            };
-
-            let maker_filled = maker.quantity == 0;
-
-            // 7. Remove fully filled maker
-            if maker_filled {
-                queue.pop_front();
-
-                self.order_index.remove(&trade.maker_order_id);
-            }
-
-            // 8. Remove empty price level
-            if queue.is_empty() {
-                opposite.remove(&price);
-            }
-
-            trades.push(trade);
-        }
-
-        let remaining_quantity = incoming.quantity;
-
-        // 9. Store unmatched quantity in the book
-        if remaining_quantity > 0 {
+        if remaining > 0 {
             self.insert_resting_order(incoming);
         }
 
-        // 10. Return execution report
         Ok(ExecutionReport {
             order_id,
-            filled_quantity: original_quantity - remaining_quantity,
-            remaining_quantity,
+            filled_quantity: filled,
+            remaining_quantity: remaining,
+            cancelled_quantity: 0,
+            status,
+            trades,
+        })
+    }
+
+    pub fn submit_market(
+        &mut self,
+        id: u64,
+        owner_id: u64,
+        side: Side,
+        quantity: u64,
+    ) -> Result<ExecutionReport, BookError> {
+        if self.order_index.contains_key(&id) {
+            return Err(BookError::DuplicateOrderId);
+        }
+
+        if quantity == 0 {
+            return Err(BookError::InvalidQuantity);
+        }
+
+        let (remaining, trades) = self.match_orders(id, owner_id, side, quantity, None);
+
+        let status = if remaining == 0 {
+            OrderStatus::Filled
+        } else {
+            OrderStatus::Cancelled
+        };
+
+        Ok(ExecutionReport {
+            order_id: id,
+            filled_quantity: quantity - remaining,
+            remaining_quantity: remaining,
+            cancelled_quantity: remaining,
+            status,
             trades,
         })
     }
@@ -877,5 +866,82 @@ mod tests {
         assert_eq!(book.best_ask(), Some(100));
 
         assert_eq!(book.find_order(2).unwrap().quantity, 20);
+    }
+
+    #[test]
+    fn test_market_buy() {
+        let mut book = OrderBook::new();
+
+        for (id, price, quantity) in [(1, 100, 10), (2, 102, 20), (3, 105, 30)] {
+            book.add_order(BookOrder {
+                id,
+                owner_id: 100 + id,
+                side: Side::Sell,
+                price,
+                quantity,
+            })
+            .unwrap();
+        }
+
+        let report = book.submit_market(4, 104, Side::Buy, 50).unwrap();
+
+        assert_eq!(report.filled_quantity, 50);
+        assert_eq!(report.remaining_quantity, 0);
+        assert_eq!(report.cancelled_quantity, 0);
+        assert_eq!(report.status, OrderStatus::Filled);
+
+        assert_eq!(report.trades.len(), 3);
+
+        assert_eq!(report.trades[0].price, 100);
+        assert_eq!(report.trades[1].price, 102);
+        assert_eq!(report.trades[2].price, 105);
+
+        assert_eq!(book.find_order(3).unwrap().quantity, 10);
+
+        assert!(book.find_order(4).is_none());
+    }
+
+    #[test]
+    fn test_market_insufficient_liquidity() {
+        let mut book = OrderBook::new();
+
+        book.add_order(BookOrder {
+            id: 1,
+            owner_id: 101,
+            side: Side::Buy,
+            price: 100,
+            quantity: 30,
+        })
+        .unwrap();
+
+        let report = book.submit_market(2, 102, Side::Sell, 100).unwrap();
+
+        assert_eq!(report.filled_quantity, 30);
+        assert_eq!(report.remaining_quantity, 70);
+        assert_eq!(report.cancelled_quantity, 70);
+
+        assert_eq!(report.status, OrderStatus::Cancelled);
+
+        assert!(book.find_order(2).is_none());
+        assert!(book.order_index.is_empty());
+
+        assert_eq!(book.best_bid(), None);
+        assert_eq!(book.best_ask(), None);
+    }
+
+    #[test]
+    fn test_market_empty_book() {
+        let mut book = OrderBook::new();
+
+        let report = book.submit_market(1, 101, Side::Buy, 100).unwrap();
+
+        assert_eq!(report.filled_quantity, 0);
+        assert_eq!(report.remaining_quantity, 100);
+        assert_eq!(report.cancelled_quantity, 100);
+
+        assert_eq!(report.status, OrderStatus::Cancelled);
+
+        assert!(report.trades.is_empty());
+        assert!(book.order_index.is_empty());
     }
 }
