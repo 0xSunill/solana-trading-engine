@@ -943,5 +943,6 @@ mod tests {
 
         assert!(report.trades.is_empty());
         assert!(book.order_index.is_empty());
+        
     }
 }
