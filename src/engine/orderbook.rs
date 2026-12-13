@@ -530,7 +530,48 @@ fn test_partial_fill_preserves_fifo() {
     assert_book_invariants(&book);
 }
 
+#[test]
+fn test_sell_price_priority() {
+    let mut book = OrderBook::new();
 
+    for (id, price) in [
+        (1, 100),
+        (2, 105),
+        (3, 103),
+    ] {
+        book.submit_limit(BookOrder {
+            id,
+            owner_id: 100 + id,
+            side: Side::Buy,
+            price,
+            quantity: 10,
+        }).unwrap();
+    }
+
+    let report = book.submit_limit(BookOrder {
+        id: 4,
+        owner_id: 104,
+        side: Side::Sell,
+        price: 100,
+        quantity: 25,
+    }).unwrap();
+
+    assert_eq!(report.trades.len(), 3);
+
+    assert_eq!(report.trades[0].price, 105);
+    assert_eq!(report.trades[1].price, 103);
+    assert_eq!(report.trades[2].price, 100);
+
+    assert_eq!(report.filled_quantity, 25);
+    assert_eq!(report.status, OrderStatus::Filled);
+
+    assert_eq!(
+        book.find_order(1).unwrap().quantity,
+        5
+    );
+
+    assert_book_invariants(&book);
+}
 
     #[test]
     fn test_empty_orderbook() {
