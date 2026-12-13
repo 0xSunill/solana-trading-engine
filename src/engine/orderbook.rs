@@ -357,6 +357,135 @@ impl OrderBook {
 mod tests {
     use super::*;
 
+    fn assert_book_invariants(book: &OrderBook) {
+        let mut seen_ids = std::collections::HashSet::new();
+
+        // 1. Check that the book is not crossed
+        if let (Some(bid), Some(ask)) = (book.best_bid(), book.best_ask()) {
+            assert!(bid < ask);
+        }
+
+        // 2. Check both sides of the order book
+        for (side, levels) in [(Side::Buy, &book.bids), (Side::Sell, &book.asks)] {
+            for (&price, queue) in levels {
+                assert!(price > 0);
+
+                // No empty price levels
+                assert!(!queue.is_empty());
+
+                for order in queue {
+                    // No fully filled resting orders
+                    assert!(order.quantity > 0);
+
+                    // Correct price and side
+                    assert_eq!(order.price, price);
+                    assert_eq!(order.side, side);
+
+                    // No duplicate active order IDs
+                    assert!(seen_ids.insert(order.id));
+
+                    // Correct index entry
+                    assert_eq!(book.order_index.get(&order.id), Some(&(side, price)));
+                }
+            }
+        }
+
+        // 3. No extra or stale index entries
+        assert_eq!(seen_ids.len(), book.order_index.len());
+    }
+
+
+
+#[test]
+fn test_limit_price_protection() {
+    let mut book = OrderBook::new();
+
+    book.submit_limit(BookOrder {
+        id: 1,
+        owner_id: 101,
+        side: Side::Sell,
+        price: 105,
+        quantity: 20,
+    }).unwrap();
+
+    let report = book.submit_limit(BookOrder {
+        id: 2,
+        owner_id: 102,
+        side: Side::Buy,
+        price: 104,
+        quantity: 10,
+    }).unwrap();
+
+    assert_eq!(report.filled_quantity, 0);
+    assert_eq!(report.remaining_quantity, 10);
+    assert_eq!(report.status, OrderStatus::Open);
+    assert!(report.trades.is_empty());
+
+    assert_eq!(book.best_bid(), Some(104));
+    assert_eq!(book.best_ask(), Some(105));
+
+    assert_book_invariants(&book);
+}
+#[test]
+fn test_quantity_conservation() {
+    let mut book = OrderBook::new();
+
+    for (id, price, quantity) in [
+        (1, 100, 20),
+        (2, 101, 30),
+        (3, 102, 15),
+    ] {
+        book.submit_limit(BookOrder {
+            id,
+            owner_id: 100 + id,
+            side: Side::Sell,
+            price,
+            quantity,
+        }).unwrap();
+    }
+
+    let original_quantity = 100;
+
+    let report = book.submit_limit(BookOrder {
+        id: 4,
+        owner_id: 104,
+        side: Side::Buy,
+        price: 105,
+        quantity: original_quantity,
+    }).unwrap();
+
+    let total_traded: u64 = report.trades
+        .iter()
+        .map(|trade| trade.quantity)
+        .sum();
+
+    assert_eq!(total_traded, 65);
+    assert_eq!(report.filled_quantity, 65);
+    assert_eq!(report.remaining_quantity, 35);
+
+    assert_eq!(
+        original_quantity,
+        report.filled_quantity + report.remaining_quantity
+    );
+
+    assert_eq!(
+        total_traded,
+        report.filled_quantity
+    );
+
+    assert_eq!(report.status, OrderStatus::PartiallyFilled);
+
+    assert_eq!(
+        book.find_order(4).unwrap().quantity,
+        35
+    );
+
+    assert!(book.asks.is_empty());
+
+    assert_book_invariants(&book);
+}
+
+
     #[test]
     fn test_empty_orderbook() {
         let book = OrderBook::new();
@@ -943,6 +1072,5 @@ mod tests {
 
         assert!(report.trades.is_empty());
         assert!(book.order_index.is_empty());
-        
     }
 }
