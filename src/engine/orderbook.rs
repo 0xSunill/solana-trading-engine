@@ -573,6 +573,56 @@ fn test_sell_price_priority() {
     assert_book_invariants(&book);
 }
 
+#[test]
+fn test_invalid_order_preserves_book() {
+    let mut book = OrderBook::new();
+
+    book.submit_limit(BookOrder {
+        id: 1,
+        owner_id: 101,
+        side: Side::Sell,
+        price: 100,
+        quantity: 50,
+    }).unwrap();
+
+    let result = book.submit_limit(BookOrder {
+        id: 1,
+        owner_id: 102,
+        side: Side::Buy,
+        price: 105,
+        quantity: 20,
+    });
+
+    assert!(matches!(
+        result,
+        Err(BookError::DuplicateOrderId)
+    ));
+
+    let result = book.submit_limit(BookOrder {
+        id: 2,
+        owner_id: 102,
+        side: Side::Buy,
+        price: 105,
+        quantity: 0,
+    });
+
+    assert!(matches!(
+        result,
+        Err(BookError::InvalidQuantity)
+    ));
+
+    // Original order remains unchanged
+    assert_eq!(
+        book.find_order(1).unwrap().quantity,
+        50
+    );
+
+    assert_eq!(book.order_index.len(), 1);
+    assert_eq!(book.best_ask(), Some(100));
+    assert_eq!(book.best_bid(), None);
+
+    assert_book_invariants(&book);
+}
     #[test]
     fn test_empty_orderbook() {
         let book = OrderBook::new();
