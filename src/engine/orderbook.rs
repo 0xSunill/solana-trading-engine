@@ -476,153 +476,143 @@ mod tests {
         assert_book_invariants(&book);
     }
 
+    #[test]
+    fn test_partial_fill_preserves_fifo() {
+        let mut book = OrderBook::new();
 
+        for id in 1..=3 {
+            book.submit_limit(BookOrder {
+                id,
+                owner_id: 100 + id,
+                side: Side::Sell,
+                price: 100,
+                quantity: 50,
+            })
+            .unwrap();
+        }
 
-#[test]
-fn test_partial_fill_preserves_fifo() {
-    let mut book = OrderBook::new();
-
-    for id in 1..=3 {
         book.submit_limit(BookOrder {
-            id,
-            owner_id: 100 + id,
+            id: 4,
+            owner_id: 104,
+            side: Side::Buy,
+            price: 100,
+            quantity: 20,
+        })
+        .unwrap();
+
+        let queue = book.asks.get(&100).unwrap();
+
+        assert_eq!(queue[0].id, 1);
+        assert_eq!(queue[0].quantity, 30);
+
+        assert_eq!(queue[1].id, 2);
+        assert_eq!(queue[2].id, 3);
+
+        // Another buyer arrives
+        let report = book
+            .submit_limit(BookOrder {
+                id: 5,
+                owner_id: 105,
+                side: Side::Buy,
+                price: 100,
+                quantity: 40,
+            })
+            .unwrap();
+
+        assert_eq!(report.trades.len(), 2);
+
+        assert_eq!(report.trades[0].maker_order_id, 1);
+        assert_eq!(report.trades[0].quantity, 30);
+
+        assert_eq!(report.trades[1].maker_order_id, 2);
+        assert_eq!(report.trades[1].quantity, 10);
+
+        assert!(book.find_order(1).is_none());
+
+        assert_book_invariants(&book);
+    }
+
+    #[test]
+    fn test_sell_price_priority() {
+        let mut book = OrderBook::new();
+
+        for (id, price) in [(1, 100), (2, 105), (3, 103)] {
+            book.submit_limit(BookOrder {
+                id,
+                owner_id: 100 + id,
+                side: Side::Buy,
+                price,
+                quantity: 10,
+            })
+            .unwrap();
+        }
+
+        let report = book
+            .submit_limit(BookOrder {
+                id: 4,
+                owner_id: 104,
+                side: Side::Sell,
+                price: 100,
+                quantity: 25,
+            })
+            .unwrap();
+
+        assert_eq!(report.trades.len(), 3);
+
+        assert_eq!(report.trades[0].price, 105);
+        assert_eq!(report.trades[1].price, 103);
+        assert_eq!(report.trades[2].price, 100);
+
+        assert_eq!(report.filled_quantity, 25);
+        assert_eq!(report.status, OrderStatus::Filled);
+
+        assert_eq!(book.find_order(1).unwrap().quantity, 5);
+
+        assert_book_invariants(&book);
+    }
+
+    #[test]
+    fn test_invalid_order_preserves_book() {
+        let mut book = OrderBook::new();
+
+        book.submit_limit(BookOrder {
+            id: 1,
+            owner_id: 101,
             side: Side::Sell,
             price: 100,
             quantity: 50,
-        }).unwrap();
-    }
+        })
+        .unwrap();
 
-    book.submit_limit(BookOrder {
-        id: 4,
-        owner_id: 104,
-        side: Side::Buy,
-        price: 100,
-        quantity: 20,
-    }).unwrap();
-
-    let queue = book.asks.get(&100).unwrap();
-
-    assert_eq!(queue[0].id, 1);
-    assert_eq!(queue[0].quantity, 30);
-
-    assert_eq!(queue[1].id, 2);
-    assert_eq!(queue[2].id, 3);
-
-    // Another buyer arrives
-    let report = book.submit_limit(BookOrder {
-        id: 5,
-        owner_id: 105,
-        side: Side::Buy,
-        price: 100,
-        quantity: 40,
-    }).unwrap();
-
-    assert_eq!(report.trades.len(), 2);
-
-    assert_eq!(report.trades[0].maker_order_id, 1);
-    assert_eq!(report.trades[0].quantity, 30);
-
-    assert_eq!(report.trades[1].maker_order_id, 2);
-    assert_eq!(report.trades[1].quantity, 10);
-
-    assert!(book.find_order(1).is_none());
-
-    assert_book_invariants(&book);
-}
-
-#[test]
-fn test_sell_price_priority() {
-    let mut book = OrderBook::new();
-
-    for (id, price) in [
-        (1, 100),
-        (2, 105),
-        (3, 103),
-    ] {
-        book.submit_limit(BookOrder {
-            id,
-            owner_id: 100 + id,
+        let result = book.submit_limit(BookOrder {
+            id: 1,
+            owner_id: 102,
             side: Side::Buy,
-            price,
-            quantity: 10,
-        }).unwrap();
+            price: 105,
+            quantity: 20,
+        });
+
+        assert!(matches!(result, Err(BookError::DuplicateOrderId)));
+
+        let result = book.submit_limit(BookOrder {
+            id: 2,
+            owner_id: 102,
+            side: Side::Buy,
+            price: 105,
+            quantity: 0,
+        });
+
+        assert!(matches!(result, Err(BookError::InvalidQuantity)));
+
+        // Original order remains unchanged
+        assert_eq!(book.find_order(1).unwrap().quantity, 50);
+
+        assert_eq!(book.order_index.len(), 1);
+        assert_eq!(book.best_ask(), Some(100));
+        assert_eq!(book.best_bid(), None);
+
+        assert_book_invariants(&book);
     }
-
-    let report = book.submit_limit(BookOrder {
-        id: 4,
-        owner_id: 104,
-        side: Side::Sell,
-        price: 100,
-        quantity: 25,
-    }).unwrap();
-
-    assert_eq!(report.trades.len(), 3);
-
-    assert_eq!(report.trades[0].price, 105);
-    assert_eq!(report.trades[1].price, 103);
-    assert_eq!(report.trades[2].price, 100);
-
-    assert_eq!(report.filled_quantity, 25);
-    assert_eq!(report.status, OrderStatus::Filled);
-
-    assert_eq!(
-        book.find_order(1).unwrap().quantity,
-        5
-    );
-
-    assert_book_invariants(&book);
-}
-
-#[test]
-fn test_invalid_order_preserves_book() {
-    let mut book = OrderBook::new();
-
-    book.submit_limit(BookOrder {
-        id: 1,
-        owner_id: 101,
-        side: Side::Sell,
-        price: 100,
-        quantity: 50,
-    }).unwrap();
-
-    let result = book.submit_limit(BookOrder {
-        id: 1,
-        owner_id: 102,
-        side: Side::Buy,
-        price: 105,
-        quantity: 20,
-    });
-
-    assert!(matches!(
-        result,
-        Err(BookError::DuplicateOrderId)
-    ));
-
-    let result = book.submit_limit(BookOrder {
-        id: 2,
-        owner_id: 102,
-        side: Side::Buy,
-        price: 105,
-        quantity: 0,
-    });
-
-    assert!(matches!(
-        result,
-        Err(BookError::InvalidQuantity)
-    ));
-
-    // Original order remains unchanged
-    assert_eq!(
-        book.find_order(1).unwrap().quantity,
-        50
-    );
-
-    assert_eq!(book.order_index.len(), 1);
-    assert_eq!(book.best_ask(), Some(100));
-    assert_eq!(book.best_bid(), None);
-
-    assert_book_invariants(&book);
-}
     #[test]
     fn test_empty_orderbook() {
         let book = OrderBook::new();
