@@ -41,3 +41,62 @@ pub enum EngineCommand {
         reply: oneshot::Sender<OrderBookSnapshot>,
     },
 }
+
+
+pub async fn run_engine(
+    mut receiver: mpsc::Receiver<EngineCommand>,
+) {
+    let mut book = OrderBook::new();
+
+    while let Some(command) = receiver.recv().await {
+        match command {
+            EngineCommand::SubmitLimit {
+                order,
+                reply,
+            } => {
+                let result = book.submit_limit(order);
+
+                let _ = reply.send(result);
+            }
+
+            EngineCommand::SubmitMarket {
+                id,
+                owner_id,
+                side,
+                quantity,
+                reply,
+            } => {
+                let result = book.submit_market(
+                    id,
+                    owner_id,
+                    side,
+                    quantity,
+                );
+
+                let _ = reply.send(result);
+            }
+
+            EngineCommand::CancelOrder {
+                id,
+                requester_id,
+                reply,
+            } => {
+                let result = book.cancel_order(
+                    id,
+                    requester_id,
+                );
+
+                let _ = reply.send(result);
+            }
+
+            EngineCommand::GetSnapshot {
+                limit,
+                reply,
+            } => {
+                let snapshot = book.snapshot(limit);
+
+                let _ = reply.send(snapshot);
+            }
+        }
+    }
+}
