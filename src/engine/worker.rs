@@ -100,3 +100,12 @@ pub async fn run_engine(
         }
     }
 }
+
+
+pub fn start_engine() -> mpsc::Sender<EngineCommand> {
+    let (sender, receiver) = mpsc::channel(1024);
+
+    tokio::spawn(run_engine(receiver));
+
+    sender
+}
